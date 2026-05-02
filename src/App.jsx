@@ -1,146 +1,159 @@
-import React, { useState, useRef } from 'react';
+import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
-import { toPng } from 'html-to-image';
 
-const WhatsappPortal = () => {
+const DigitalPTMPortal = () => {
   const [students, setStudents] = useState([]);
   const [searchId, setSearchId] = useState("");
-  const [selectedStudent, setSelectedStudent] = useState(null);
-  const cardRef = useRef(null);
+  const [loading, setLoading] = useState(false);
 
-  // 1. Auto Read File Logic
   const handleFileUpload = (e) => {
     const file = e.target.files[0];
     if (!file) return;
+    setLoading(true);
 
     const reader = new FileReader();
     reader.onload = (event) => {
-      const workbook = XLSX.read(event.target.result, { type: 'binary' });
-      
-      // Sari sheets ka data check karna
-      const resultSheet = workbook.Sheets["Overall Results"];
-      const phoneSheet = workbook.Sheets["T3"] || workbook.Sheets["Data"];
-      
-      const rawResults = XLSX.utils.sheet_to_json(resultSheet, { range: 4 });
-      const rawPhones = XLSX.utils.sheet_to_json(phoneSheet, { range: 2 });
+      try {
+        const workbook = XLSX.read(event.target.result, { type: 'binary' });
+        const sheet = workbook.Sheets[workbook.SheetNames[0]];
+        const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 });
 
-      const merged = rawResults.map(res => {
-        const studentID = String(res["Student ID"] || res["ID "] || "").trim();
-        const phoneInfo = rawPhones.find(p => String(p["ID "] || p["ID"] || "").trim() === studentID);
-        
-        return {
-          id: studentID,
-          name: res["Name"] || res["Student Name "],
-          section: res["Unnamed: 2"] || "N/A",
-          marks: res,
-          phone: phoneInfo ? phoneInfo["Whatsapp Number"] : null
-        };
-      }).filter(s => s.name);
+        let headerIdx = -1;
+        for (let i = 0; i < Math.min(rows.length, 5); i++) {
+          if (rows[i].includes("NAME") || rows[i].includes("ID")) {
+            headerIdx = i;
+            break;
+          }
+        }
 
-      setStudents(merged);
-      alert("Data Loaded Successfully!");
+        if (headerIdx === -1) {
+          alert("Headers nahi mile!");
+          setLoading(false);
+          return;
+        }
+
+        const headers = rows[headerIdx];
+        const findCol = (name) => headers.findIndex(h => String(h || "").trim().toUpperCase() === name.toUpperCase());
+
+        // Fixed Columns
+        const colName = findCol("NAME");
+        const colID = findCol("ID");
+        const colWA1 = findCol("WA-1");
+        const colWA2 = findCol("WA-2");
+        const colTotal = findCol("Total");
+        const colPercent = findCol("%");
+        const colSection = findCol("SECTION");
+        const colClass = findCol("CLASS");
+
+        // --- DYNAMIC SUBJECTS LOGIC ---
+        // Wo saare columns jo fixed nahi hain aur khali nahi hain, unhe subjects maan lo
+        const fixedIndices = [colName, colID, colWA1, colWA2, colTotal, colPercent, colSection, colClass];
+        const subjectIndices = headers.map((h, index) => {
+            if (h && !fixedIndices.includes(index)) return index;
+            return -1;
+        }).filter(idx => idx !== -1);
+
+        const processed = rows.slice(headerIdx + 1).map(row => {
+          if (!row[colID]) return null;
+
+          let marksObj = {};
+          subjectIndices.forEach(sIdx => {
+            const subName = headers[sIdx];
+            marksObj[subName] = row[sIdx] || "0";
+          });
+
+          return {
+            id: String(row[colID]),
+            name: row[colName],
+            wa1: row[colWA1],
+            wa2: row[colWA2],
+            section: row[colSection] || "N/A",
+            total: row[colTotal],
+            percentage: row[colPercent],
+            marks: marksObj // Ab isme auto subjects hain
+          };
+        }).filter(s => s !== null && s.name);
+
+        setStudents(processed);
+      } catch (err) {
+        alert("File read error!");
+      }
+      setLoading(false);
     };
     reader.readAsBinaryString(file);
   };
 
-  // 2. Search Student Logic
-  const findStudent = () => {
-    const student = students.find(s => s.id === searchId);
-    if (student) {
-      setSelectedStudent(student);
-    } else {
-      alert("Student not found!");
-    }
-  };
-
-  // 3. Screenshot and Send Logic
-  const sendResultCard = async () => {
-    if (!cardRef.current) return;
-
-    // Screenshot Lena
-    const dataUrl = await toPng(cardRef.current, { cacheBust: true });
+  const sendWhatsApp = (s) => {
+    // Dynamic marks report generation
+    const report = Object.entries(s.marks)
+      .map(([subject, value]) => ` -> ${subject}: ${value}`)
+      .join('\n');
     
-    // Note: WhatsApp API direct image link support nahi karti browser se
-    // Isliye hum text bhejenge aur image aap download karke bhej sakte hain 
-    // ya cloud par upload karke uska link bhej sakte hain.
-    const msg = `*CONCORDIA COLLEGE KASUR*%0A*Result Card of ${selectedStudent.name}*`;
-    window.open(`https://wa.me/${selectedStudent.phone}?text=${msg}`, '_blank');
+    const rawPercent = parseFloat(s.percentage);
+    const displayPercent = isNaN(rawPercent) ? "N/A" : (rawPercent * 100).toFixed(2) + "%";
+
+    const msg = `*CONCORDIA COLLEGE KASUR*\n*PTM Result Report*\n---\n*Name:* ${s.name}\n*ID:* ${s.id}\n*Section:* ${s.section}\n\n*Marks:*\n${report}\n\n*Total:* ${s.total}\n*Percentage:* ${displayPercent}\n\n_Regards: Admin_`;
     
-    // Auto download image for manual sending
-    const link = document.createElement('a');
-    link.download = `Result_${selectedStudent.id}.png`;
-    link.href = dataUrl;
-    link.click();
+    const numbers = [s.wa1, s.wa2].filter(n => n && n !== "NaN");
+    numbers.forEach((num, i) => {
+      const phone = String(num).replace(/[^0-9]/g, "");
+      const final = phone.startsWith("92") ? phone : `92${phone}`;
+      setTimeout(() => window.open(`https://wa.me/${final}?text=${encodeURIComponent(msg)}`, '_blank'), i * 1000);
+    });
   };
 
   return (
-    <div className="min-h-screen bg-slate-100 p-5 md:p-10">
-      <div className="max-w-4xl mx-auto space-y-6">
-        
-        {/* Upload Section */}
-        <div className="bg-white p-6 rounded-2xl shadow-md border-t-4 border-blue-600">
-          <h2 className="text-xl font-bold mb-4">Step 1: Data Upload</h2>
-          <input type="file" onChange={handleFileUpload} className="block w-full text-sm" />
+    <div className="min-h-screen bg-slate-100 p-4 md:p-8">
+      <div className="max-w-5xl mx-auto bg-white rounded-3xl shadow-2xl overflow-hidden border border-slate-200">
+        <div className="bg-[#1e3a8a] p-10 text-white text-center md:text-left">
+          <h1 className="text-3xl md:text-4xl font-black italic">Digital PTM Portal</h1>
+          <p className="opacity-70 mt-2 font-medium">Concordia College Kasur - 2026</p>
         </div>
 
-        {/* Search Section */}
-        <div className="bg-white p-6 rounded-2xl shadow-md flex gap-4">
-          <input 
-            type="text" 
-            placeholder="Enter Roll Number (e.g. 19077)" 
-            className="flex-1 p-3 border rounded-xl outline-none focus:ring-2 focus:ring-blue-500"
-            value={searchId}
-            onChange={(e) => setSearchId(e.target.value)}
-          />
-          <button onClick={findStudent} className="bg-blue-600 text-white px-8 py-3 rounded-xl font-bold">Search</button>
-        </div>
-
-        {/* Result Card Display */}
-        {selectedStudent && (
-          <div className="space-y-4">
-            {/* Is div ka screenshot liya jayega */}
-            <div ref={cardRef} className="bg-white p-8 rounded-lg shadow-2xl border border-gray-200 text-center">
-              <img src="/logo.png" alt="College Logo" className="w-20 mx-auto mb-2" />
-              <h1 className="text-2xl font-black text-blue-900 uppercase">Concordia College Kasur</h1>
-              <p className="text-gray-500 font-bold mb-6">PROGRESS REPORT - 2025</p>
-              
-              <div className="grid grid-cols-2 text-left gap-4 border-b pb-4 mb-4">
-                <p><b>Name:</b> {selectedStudent.name}</p>
-                <p><b>Roll No:</b> {selectedStudent.id}</p>
-                <p><b>Section:</b> {selectedStudent.section}</p>
-              </div>
-
-              <table className="w-full text-left border mb-6 text-sm">
-                <thead className="bg-gray-100">
-                  <tr>
-                    <th className="p-2 border">Subject</th>
-                    <th className="p-2 border">Obtained</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr><td className="p-2 border">Math/Bio</td><td className="p-2 border">{selectedStudent.marks["Math/ Bio/ Com. Geo"]}</td></tr>
-                  <tr><td className="p-2 border">Urdu</td><td className="p-2 border">{selectedStudent.marks["Urdu"]}</td></tr>
-                  <tr><td className="p-2 border">English</td><td className="p-2 border">{selectedStudent.marks["English"]}</td></tr>
-                </tbody>
-              </table>
-
-              <div className="flex justify-between font-bold text-lg text-blue-800">
-                <span>Total: {selectedStudent.marks["Marks Obtained "]}</span>
-                <span>Percentage: {(parseFloat(selectedStudent.marks["%"]) * 100).toFixed(2)}%</span>
-              </div>
+        <div className="p-6">
+          <div className="flex flex-col md:flex-row gap-4 mb-8">
+            <div className="flex-1 p-4 border-2 border-dashed border-blue-200 bg-blue-50 rounded-2xl flex items-center justify-center">
+              <input type="file" onChange={handleFileUpload} className="w-full cursor-pointer text-sm" />
             </div>
-
-            <button 
-              onClick={sendResultCard}
-              className="w-full bg-green-600 text-white py-4 rounded-2xl font-black shadow-lg hover:bg-green-700 transition-all"
-            >
-              GENERATE IMAGE & OPEN WHATSAPP
-            </button>
+            <input 
+              type="text" 
+              placeholder="Search by ID..." 
+              className="p-4 border-2 rounded-2xl outline-none focus:border-blue-600 flex-1 font-semibold"
+              onChange={(e) => setSearchId(e.target.value)}
+            />
           </div>
-        )}
+
+          <div className="overflow-hidden rounded-2xl border shadow-sm">
+            <table className="w-full text-left">
+              <thead className="bg-slate-50 border-b border-slate-200">
+                <tr className="text-xs font-bold text-slate-400 uppercase tracking-widest">
+                  <th className="p-4">ID</th>
+                  <th className="p-4">STUDENT NAME</th>
+                  <th className="p-4 text-center">ACTION</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {students.filter(s => s.id.includes(searchId)).map((s, i) => (
+                  <tr key={i} className="hover:bg-blue-50/20 transition">
+                    <td className="p-4 font-mono text-slate-400">{s.id}</td>
+                    <td className="p-4 font-bold text-slate-700 uppercase">{s.name}</td>
+                    <td className="p-4 text-center">
+                      <button 
+                        onClick={() => sendWhatsApp(s)} 
+                        className="bg-[#15803d] hover:bg-[#166534] text-white px-8 py-2.5 rounded-full font-bold shadow-md transition active:scale-95"
+                      >
+                        Send to Parent
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
   );
 };
 
-export default WhatsappPortal;
+export default DigitalPTMPortal;
